@@ -449,33 +449,61 @@ def revert_series_if_last(key, name, doc=None):
 	                * will search hash in key then accordingly get prefix = ""
 	"""
 	if ".#" in key:
-		prefix, hashes = key.rsplit(".", 1)
-		if "#" not in hashes:
-			# get the hash part from the key
-			hash = re.search("#+", key)
-			if not hash:
-				return
-			name = name.replace(hashes, "")
-			prefix = prefix.replace(hash.group(), "")
+		hash_match = re.search(r"#+", key)
+		if not hash_match:
+			return
+
+		prefix_pattern = key[: hash_match.start()]
+		suffix_pattern = key[hash_match.end() :]
+
+		# Resolve only the lengths of dynamic prefix and suffix parts.
+		# The actual values are taken from the document name so reverting
+		# remains correct even when the document is deleted on another date.
+		prefix_length = len(parse_naming_series(prefix_pattern.split("."), doc=doc))
+		suffix_length = len(parse_naming_series(suffix_pattern.split("."), doc=doc))
+
+		number_start = prefix_length
+		number_end = len(name) - suffix_length if suffix_length else len(name)
+
+		if number_end <= number_start:
+			return
+
+		number = name[number_start:number_end]
+
+		if not number.isdigit():
+			return
+
+		count = cint(number)
+		prefix = name[:number_start]
 	else:
 		prefix = key
 
-	if "." in prefix:
+		if "." in prefix:
 		# Prefix has placeholders (e.g. date parts .YYYY./.MM./.DD.). Resolving them against
 		# the current date breaks reverts when a document is deleted on a different day than
 		# it was created. The resolved prefix length is date-independent (YYYY is always 4
 		# chars, MM 2, etc.), so resolve only to learn the length, then slice the prefix and
 		# counter from the document's own name.
-		boundary = len(parse_naming_series(prefix.split("."), doc=doc))
-		count = cint(name[boundary:])
-		prefix = name[:boundary]
-	else:
-		count = cint(name.replace(prefix, ""))
+			# Prefix has placeholders such as .YYYY., .MM., or .DD.
+			# Resolve only its length and use the actual value from the name.
+			boundary = len(parse_naming_series(prefix.split("."), doc=doc))
+			count = cint(name[boundary:])
+			prefix = name[:boundary]
+		else:
+			count = cint(name.replace(prefix, ""))
 	series = DocType("Series")
-	current = (frappe.qb.from_(series).where(series.name == prefix).for_update().select("current")).run()
+	current = (
+		frappe.qb.from_(series)
+		.where(series.name == prefix)
+		.for_update()
+		.select("current")
+	).run()
 
 	if current and current[0][0] == count:
-		frappe.db.sql("UPDATE `tabSeries` SET `current` = `current` - 1 WHERE `name`=%s", prefix)
+		frappe.db.sql(
+			"UPDATE `tabSeries` SET `current` = `current` - 1 WHERE `name`=%s",
+			prefix,
+		)
 
 
 def get_default_naming_series(doctype: str) -> str | None:

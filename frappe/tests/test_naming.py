@@ -148,6 +148,354 @@ class TestNaming(IntegrationTestCase):
 
 		self.assertEqual(todo.name, f"TODO-{week}-{series}")
 
+	def test_revert_series_with_dynamic_suffix(self):
+		key = "TEST-DYNAMIC-.#####.-.MM.-.YYYY."
+		name = now_datetime().strftime("TEST-DYNAMIC-00003-%m-%Y")
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			("TEST-DYNAMIC-", 3),
+		)
+
+		revert_series_if_last(key, name)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			("TEST-DYNAMIC-",),
+		)[0][0]
+
+		self.assertEqual(current, 2)
+
+	def test_revert_series_hash_positions_and_dynamic_parts(self):
+		today = now_datetime()
+
+		test_cases = (
+			{
+				"label": "sequence at end",
+				"key": "TEST-END-.MM.-.YYYY.-.###",
+				"name": today.strftime("TEST-END-%m-%Y-003"),
+				"series_prefix": today.strftime("TEST-END-%m-%Y-"),
+				"current": 3,
+			},
+			{
+				"label": "sequence in middle",
+				"key": "TEST-MIDDLE-.###.-.MM.-.YYYY.",
+				"name": today.strftime("TEST-MIDDLE-003-%m-%Y"),
+				"series_prefix": "TEST-MIDDLE-",
+				"current": 3,
+			},
+			{
+				"label": "sequence at beginning",
+				"key": ".###.-TEST-BEGIN-.MM.-.YYYY.",
+				"name": today.strftime("003-TEST-BEGIN-%m-%Y"),
+				"series_prefix": "",
+				"current": 3,
+			},
+			{
+				"label": "sequence in middle with literal suffix",
+				"key": "TEST-LITERAL-.####.-FINAL",
+				"name": "TEST-LITERAL-0007-FINAL",
+				"series_prefix": "TEST-LITERAL-",
+				"current": 7,
+			},
+			{
+				"label": "sequence in middle with date prefix and suffix",
+				"key": "TEST-.YYYY.-.####.-.MM.",
+				"name": today.strftime("TEST-%Y-0012-%m"),
+				"series_prefix": today.strftime("TEST-%Y-"),
+				"current": 12,
+			},
+			{
+				"label": "sequence at end without dynamic parts",
+				"key": "TEST-PLAIN-.#####",
+				"name": "TEST-PLAIN-00015",
+				"series_prefix": "TEST-PLAIN-",
+				"current": 15,
+			},
+		)
+
+		for case in test_cases:
+			with self.subTest(case=case["label"]):
+				frappe.db.sql(
+					"""
+					INSERT INTO `tabSeries` (`name`, `current`)
+					VALUES (%s, %s)
+					ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+					""",
+					(case["series_prefix"], case["current"]),
+				)
+
+				revert_series_if_last(case["key"], case["name"])
+
+				result = frappe.db.sql(
+					"""
+					SELECT `current`
+					FROM `tabSeries`
+					WHERE `name` = %s
+					""",
+					(case["series_prefix"],),
+				)
+
+				self.assertTrue(result, msg=f"Series not found: {case['label']}")
+				self.assertEqual(
+					result[0][0],
+					case["current"] - 1,
+					msg=case["label"],
+				)
+
+	def test_revert_series_does_not_decrement_invalid_name(self):
+		key = "TEST-INVALID-.####.-.MM.-.YYYY."
+		series_prefix = "TEST-INVALID-"
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			(series_prefix, 5),
+		)
+
+		revert_series_if_last(
+			key,
+			"TEST-INVALID-NOT-A-NUMBER-07-2026",
+		)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)[0][0]
+
+		print(f"Before: 5, invalid name, after: {current}")
+
+		self.assertEqual(
+			current,
+			5,
+			msg=f"Invalid name must not decrement series; got {current}",
+		)
+	def test_revert_series_decrements_last_number(self):
+		key = "TEST-DYNAMIC-.#####.-.MM.-.YYYY."
+		series_prefix = "TEST-DYNAMIC-"
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			(series_prefix, 3),
+		)
+
+		revert_series_if_last(
+			key,
+			"TEST-DYNAMIC-00003-07-2026",
+		)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)[0][0]
+
+		print(f"Before: 3, deleted: 3, after: {current}")
+
+		self.assertEqual(
+			current,
+			2,
+			msg=f"Expected series counter 2 after revert, got {current}",
+		)
+
+	def test_revert_series_does_not_decrement_non_last_number(self):
+		key = "TEST-NON-LAST-.####.-.MM.-.YYYY."
+		series_prefix = "TEST-NON-LAST-"
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			(series_prefix, 5),
+		)
+
+		revert_series_if_last(
+			key,
+			"TEST-NON-LAST-0004-07-2026",
+		)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)[0][0]
+
+		print(f"Before: 5, deleted: 4, after: {current}")
+
+		self.assertEqual(
+			current,
+			5,
+			msg=f"Deleting non-last number must not decrement series; got {current}",
+		)
+	def test_revert_series_when_series_row_does_not_exist(self):
+		key = "TEST-MISSING-.####.-.MM.-.YYYY."
+		series_prefix = "TEST-MISSING-"
+
+		frappe.db.sql(
+			"DELETE FROM `tabSeries` WHERE `name` = %s",
+			(series_prefix,),
+		)
+
+		revert_series_if_last(
+			key,
+			"TEST-MISSING-0005-07-2026",
+		)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)
+
+		self.assertEqual(current, ())
+
+	def test_revert_series_does_not_decrement_incomplete_name(self):
+		key = "TEST-INCOMPLETE-.####.-.MM.-.YYYY."
+		series_prefix = "TEST-INCOMPLETE-"
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			(series_prefix, 5),
+		)
+
+		revert_series_if_last(
+			key,
+			"TEST-INCOMPLETE-0005",
+		)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)[0][0]
+
+		self.assertEqual(current, 5)
+
+	def test_revert_series_does_not_decrement_alphanumeric_counter(self):
+		key = "TEST-MIXED-.####.-.MM.-.YYYY."
+		series_prefix = "TEST-MIXED-"
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			(series_prefix, 5),
+		)
+
+		revert_series_if_last(
+			key,
+			"TEST-MIXED-00A5-07-2026",
+		)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)[0][0]
+
+		self.assertEqual(current, 5)
+
+	def test_revert_series_does_not_decrement_non_last_number(self):
+		key = "TEST-NON-LAST-.####.-.MM.-.YYYY."
+		name = now_datetime().strftime("TEST-NON-LAST-0003-%m-%Y")
+		series_prefix = "TEST-NON-LAST-"
+
+		frappe.db.sql(
+			"""
+			INSERT INTO `tabSeries` (`name`, `current`)
+			VALUES (%s, %s)
+			ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+			""",
+			(series_prefix, 5),
+		)
+
+		revert_series_if_last(key, name)
+
+		current = frappe.db.sql(
+			"""
+			SELECT `current`
+			FROM `tabSeries`
+			WHERE `name` = %s
+			""",
+			(series_prefix,),
+		)[0][0]
+
+		self.assertEqual(current, 5)
+		
+	def test_revert_series_with_different_hash_lengths(self):
+		test_cases = (
+			(".#.-SUFFIX", "7-SUFFIX", "", 7),
+			("TEST-.##.-SUFFIX", "TEST-07-SUFFIX", "TEST-", 7),
+			("TEST-.###.-SUFFIX", "TEST-007-SUFFIX", "TEST-", 7),
+			("TEST-.#####.-SUFFIX", "TEST-00007-SUFFIX", "TEST-", 7),
+		)
+
+		for key, name, series_prefix, current in test_cases:
+			with self.subTest(key=key):
+				frappe.db.sql(
+					"""
+					INSERT INTO `tabSeries` (`name`, `current`)
+					VALUES (%s, %s)
+					ON DUPLICATE KEY UPDATE `current` = VALUES(`current`)
+					""",
+					(series_prefix, current),
+				)
+
+				revert_series_if_last(key, name)
+
+				value = frappe.db.sql(
+					"""
+					SELECT `current`
+					FROM `tabSeries`
+					WHERE `name` = %s
+					""",
+					(series_prefix,),
+				)[0][0]
+
+				self.assertEqual(value, current - 1)
+
 	def test_revert_series(self):
 		from datetime import datetime
 
